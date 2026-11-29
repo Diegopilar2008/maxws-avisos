@@ -119,8 +119,11 @@ async function caixa(db, uid, title, body, tag, link, now) {
     await r.set({ L: L.slice(0, 30), u: now });
   } catch (e) { /* a central é extra: nunca trava o aviso */ }
 }
+// v74: modo sério — título e texto das notificações e do e-mail sem emoji (MAXWS_EMOJI=1 só nos testes antigos)
+const semEmoji = t => process.env.MAXWS_EMOJI === '1' ? String(t == null ? '' : t) : String(t == null ? '' : t).replace(/\p{Extended_Pictographic}(?:\uFE0F|\u200D\p{Extended_Pictographic}|[\u{1F3FB}-\u{1F3FF}])*\uFE0F?/gu, '').replace(/[ \t]{2,}/g, ' ').trim();
 async function enviar(dp, uid, tokens, title, body, tag, link) {
   const { fcm, db, FieldValue } = dp;
+  title = semEmoji(title); body = semEmoji(body);
   await caixa(db, uid, title, body, tag, link, dp.now || Date.now());
   if (!tokens.length) return 0;
   const r = await fcm.sendEachForMulticast({
@@ -388,7 +391,7 @@ async function emailsVolta(deps) {
     const ate = emData(now + 7 * 864e5);
     const m = emTexto(job.tpl, r.nome, ate, sair);
     try {
-      await deps.mailer.send({ to: r.email, subject: m.subject, text: m.text, headers: { 'List-Unsubscribe': '<' + sair + '>' } });
+      await deps.mailer.send({ to: r.email, subject: semEmoji(m.subject), text: m.text, headers: { 'List-Unsubscribe': '<' + sair + '>' } });
     } catch (e) {
       const c = String((e && (e.code || e.responseCode)) || '') + ' ' + String((e && e.message) || '');
       if (/EAUTH|535|534|Invalid login|Username and Password/i.test(c)) { await jr.set({ st: 'erro', err: 'o Gmail recusou a senha de app. Rode o email.sh de novo.', fim: now }, { merge: true }); return env; }
@@ -1303,7 +1306,7 @@ async function run(deps) {
   return { slots, enviados, lidos, ate: atual, sg, err: ERRS };
 }
 
-module.exports = { dataCai, caixa, relatorioMes, testesPush, emailsVolta, emTexto, emNome, emData, pedidosSenha, contaDoTel, run, avisoFin, descHoje, vencDe, rendaData, gastoNoite, recomenda, lembreteHabito, ligas, segundaSP, xpSemana, fotoAviso, parcerias, resumoSemana, horaLocal, exclusoes, fimTeste, fimPremium, liberarCompra, testes, caktoSync, planoDaVenda, senhas, expulsoes, avisosTodos, premioMes, indicacoes, mesAnterior, slotOf, diaLocal, saudacao, sumiu, FRASES };
+module.exports = { semEmoji, dataCai, caixa, relatorioMes, testesPush, emailsVolta, emTexto, emNome, emData, pedidosSenha, contaDoTel, run, avisoFin, descHoje, vencDe, rendaData, gastoNoite, recomenda, lembreteHabito, ligas, segundaSP, xpSemana, fotoAviso, parcerias, resumoSemana, horaLocal, exclusoes, fimTeste, fimPremium, liberarCompra, testes, caktoSync, planoDaVenda, senhas, expulsoes, avisosTodos, premioMes, indicacoes, mesAnterior, slotOf, diaLocal, saudacao, sumiu, FRASES };
 
 if (require.main === module) {
   const { initializeApp, cert } = require('firebase-admin/app');
