@@ -124,7 +124,7 @@ const semEmoji = t => process.env.MAXWS_EMOJI === '1' ? String(t == null ? '' : 
 async function enviar(dp, uid, tokens, title, body, tag, link) {
   const { fcm, db, FieldValue } = dp;
   title = semEmoji(title); body = semEmoji(body);
-  await caixa(db, uid, title, body, tag, link, dp.now || Date.now());
+  if (!dp.semCaixa) await caixa(db, uid, title, body, tag, link, dp.now || Date.now());  // v81: aviso de mensagem não entra na central
   if (!tokens.length) return 0;
   const r = await fcm.sendEachForMulticast({
     tokens,
@@ -304,7 +304,7 @@ async function pedidosSenha(deps) {
 }
 
 // ---------- v71: 📧 chamar de volta por e-mail (o dono toca no botão; o robô manda pelo Gmail da MAXWS) ----------
-const EM_FIM = Date.UTC(2026, 11, 1, 3, 0);   // promoção até 30/11 23:59 (Brasília)
+const EM_FIM = Date.UTC(2027, 0, 1, 3, 0);    // promoção até 31/12 23:59 (Brasília)
 const EM_DIA = 300;                            // no máximo 300 e-mails por dia (o Gmail grátis deixa 500)
 const EM_RODADA = 30;                          // por rodada do robô (a cada 5 minutos)
 const EM_PAUSA = 7 * 864e5;                    // quem recebeu fica 7 dias sem receber outro
@@ -323,9 +323,9 @@ function emTexto(tpl, nome, ate, sair) {
       + 'Entre por aqui: https://max-ws.web.app\nDica: quando entrar, ative as notificações para receber os lembretes dos seus hábitos.' + fim
   };
   return {
-    subject: 'Seu MAXWS está te esperando (promoção até 30/11)',
+    subject: 'Seu MAXWS está te esperando (promoção até 31/12)',
     text: oi + '\n\nAqui é da equipe MAXWS. Você criou sua conta no app e queria te avisar de uma coisa antes que acabe:\n\n'
-      + 'Até 30/11, o MAXWS completo está por R$ 9,90 (o preço normal é R$ 19,90). A partir de 1/12, volta para R$ 19,90.\n\n'
+      + 'Até 31/12, o MAXWS completo está por R$ 9,90 (o preço normal é R$ 19,90). A partir de 1/1, volta para R$ 19,90.\n\n'
       + 'Veja tudo o que vem no app: https://maxws-oficial.web.app\n\nJá tem conta? É só entrar com o mesmo login: https://max-ws.web.app\n\n'
       + 'Qualquer dúvida, é só responder este e-mail.' + fim
   };
@@ -346,7 +346,7 @@ async function emailsVolta(deps) {
   const jr = db.doc('emails/' + job.id);
   if (!on) { await jr.set({ st: 'sem_config', fim: now }, { merge: true }); return 0; }
   if (job.tpl !== 'presente' && job.tpl !== 'promo') { await jr.set({ st: 'erro', err: 'modelo inválido', fim: now }, { merge: true }); return 0; }
-  if (job.tpl === 'promo' && now >= EM_FIM) { await jr.set({ st: 'erro', err: 'a promoção acabou em 30/11', fim: now }, { merge: true }); return 0; }
+  if (job.tpl === 'promo' && now >= EM_FIM) { await jr.set({ st: 'erro', err: 'a promoção acabou em 31/12', fim: now }, { merge: true }); return 0; }
   // limite do dia
   const hoje = emData(now) + '/' + new Date(now - 3 * 3600e3).getUTCFullYear();
   let feitosHoje = M.d === hoje ? +M.n || 0 : 0;
@@ -722,6 +722,7 @@ async function limparConta(deps, id) {
   const { db, auth } = deps;
   if (auth) { try { await auth.deleteUser(id); } catch (e) { if (!/user-not-found/.test(String(e && e.code))) console.log('falha ao apagar login', e && e.code); } }
   for (const p of ['users/' + id + '/x/foto', 'users/' + id, 'rank/' + id, 'push/' + id, 'signups/' + id, 'refs/' + id, 'opinioes/' + id, 'resumo/' + id, 'fotoAviso/' + id, 'liga/' + id]) { try { await db.doc(p).delete(); } catch (e) { /* segue */ } }
+  try { const ms = await db.collection('dm/' + id + '/m').get(); for (const m of ms.docs) await db.doc('dm/' + id + '/m/' + m.id).delete(); await db.doc('dm/' + id).delete(); } catch (e) { /* segue */ }  // v81
   await tiraParcerias(db, id);
   try {
     const cs = await db.collection('clas').where('m', 'array-contains', id).get();
@@ -1169,6 +1170,95 @@ function lembreteHabito(id, S, pend, feitosN, total, n) {
   return { title: '⏰ Que tal ' + hb + ' agora?', body: (k === 1 ? 'Só falta esse hoje. ' : `Faltam ${k} hábitos. `) + 'Um de cada vez 💜' };
 }
 
+// ---------- v81: 💬 mensagens no privado (só o dono principal e a pessoa) ----------
+// boas-vindas para quem cria a conta, pergunta depois de 3 dias e aviso no celular de mensagem nova
+const DM_NOME = 'Diego · MAXWS';
+const DM_BV = 'Oi, {nome}! Seja bem-vindo(a) ao MAXWS. Aqui é o Diego, quem criou o app. Se tiver qualquer dúvida ou ideia, é só responder esta mensagem: eu leio todas pessoalmente.';
+const DM_Q3 = 'Oi, {nome}! Já faz 3 dias que você está usando o MAXWS. O que está achando? Me conta o que está bom e o que eu posso melhorar.';
+const DM_RODADA = 30;      // no máximo 30 de cada por rodada (a cada 5 minutos)
+const DM_3D = 3 * 864e5;
+function dmTexto(t, nome) {
+  const n = emNome(nome);
+  let s = String(t || '');
+  if (!n) s = s.replace(/,\s*\{nome\}/g, '').replace(/\{nome\},?\s*/g, '');
+  s = s.replace(/\{nome\}/g, n).replace(/\{premium\}/g, URL + '?acao=premium').trim();
+  return (s.charAt(0).toUpperCase() + s.slice(1)).slice(0, 1000);
+}
+async function dmMandar(db, uid, x, texto, campo, now) {
+  const r = db.doc('dm/' + uid), s = await r.get(), D = (s.exists && s.data()) || {};
+  if (D[campo]) return 0;  // nunca manda a mesma automática 2 vezes
+  const id = now.toString(36) + campo + String(uid).replace(/[^A-Za-z0-9]/g, '').slice(0, 8);
+  await db.doc('dm/' + uid + '/m/' + id).set({ d: 1, t: texto, ts: now });
+  await r.set({ n: String(x.name || '').slice(0, 40), av: String(x.av || '').slice(0, 32), lt: now, lx: texto.slice(0, 120), lw: 'd', pu: true, [campo]: now }, { merge: true });
+  return 1;
+}
+async function mensagens(deps) {
+  const { db } = deps;
+  const now = deps.now || Date.now();
+  const cr = db.doc('config/dm'), cs = await cr.get();
+  let C = (cs.exists && cs.data()) || null;
+  // primeira vez: liga as duas automáticas para quem criar a conta a partir de agora
+  if (!C) { C = { nome: DM_NOME, bv: { on: true, tx: DM_BV, ini: now }, q3: { on: true, tx: DM_Q3, ini: now }, t: now }; await cr.set(C, { merge: true }); }
+  const bv = C.bv || {}, q3 = C.q3 || {}, nomeDono = String(C.nome || DM_NOME).slice(0, 40);
+  const mr = db.doc('meta/dm'), ms = await mr.get(), M = (ms.exists && ms.data()) || {};
+  let n = 0, env = 0;
+  const bvOn = !!bv.on && +bv.ini > 0, q3On = !!q3.on && +q3.ini > 0;
+  // "até onde já viu" (t do último cadastro tratado); se o dono religar, começa de novo a partir de agora
+  let cBv = Math.max(+M.bv || 0, (+bv.ini || 0) - 1), cQ3 = Math.max(+M.q3 || 0, (+q3.ini || 0) - 1);
+  if (bvOn || q3On) {
+    const de = Math.min(bvOn ? cBv : Infinity, q3On ? cQ3 : Infinity);
+    const sg = await db.collection('signups').where('t', '>', de).get();
+    const L = sg.docs.map(d => [d.id, d.data() || {}]).filter(([, x]) => (+x.t || 0) > de).sort((a, b) => (+a[1].t || 0) - (+b[1].t || 0));
+    const donos = new Set(await donosIds(db));
+    let fb = 0, fq = 0, paraBv = false, paraQ3 = false;
+    for (const [id, x] of L) {
+      const t = +x.t || 0;
+      const vBv = bvOn && !paraBv && t > cBv, vQ3 = q3On && !paraQ3 && t > cQ3 && now - t >= DM_3D;
+      if (q3On && t > cQ3 && now - t < DM_3D) paraQ3 = true;  // ainda não fez 3 dias: para aqui (os próximos são mais novos)
+      if (!vBv && !vQ3) continue;
+      let pula = donos.has(id);
+      if (!pula) { const pr = await db.doc('premium/' + id).get(); pula = pr.exists && (pr.data() || {}).tier === 'bloq'; }
+      if (vBv) {
+        if (fb >= DM_RODADA) paraBv = true;
+        else { if (!pula) { const k = await dmMandar(db, id, x, dmTexto(bv.tx || DM_BV, x.name), 'bv', now); fb += k; n += k; } cBv = t; }
+      }
+      if (vQ3) {
+        if (fq >= DM_RODADA) paraQ3 = true;
+        else { if (!pula) { const k = await dmMandar(db, id, x, dmTexto(q3.tx || DM_Q3, x.name), 'q3', now + 1); fq += k; n += k; } cQ3 = t; }
+      }
+    }
+    if (cBv !== M.bv || cQ3 !== M.q3) await mr.set({ bv: cBv, q3: cQ3, t: now }, { merge: true });
+  }
+  // aviso no celular (o sino do app já mostra a conversa: aqui não entra na central)
+  const so = Object.assign({}, deps, { semCaixa: true });
+  const pu = await db.collection('dm').where('pu', '==', true).get();
+  for (const d of pu.docs.slice(0, 60)) {
+    const D = d.data() || {};
+    await db.doc('dm/' + d.id).set({ pu: false }, { merge: true });  // marca antes: nunca avisa 2 vezes
+    try {
+      const tk = await tokensDe(db, d.id);
+      if (tk.length) env += await enviar(so, d.id, tk, 'Nova mensagem de ' + nomeDono, String(D.lx || '').slice(0, 120), 'maxws-dm', URL + '?acao=dm');
+    } catch (e) { console.log('falha no aviso de mensagem', e && e.message); }
+  }
+  const pd = await db.collection('dm').where('pd', '==', true).get();
+  if (pd.docs.length) {
+    let donos = [];
+    try { const q = await db.collection('premium').where('plan', '==', 'dono').limit(3).get(); donos = q.docs.map(x => x.id); } catch (e) { /* segue */ }
+    for (const d of pd.docs.slice(0, 60)) {
+      const D = d.data() || {};
+      await db.doc('dm/' + d.id).set({ pd: false }, { merge: true });
+      for (const dono of donos) {
+        try {
+          const tk = await tokensDe(db, dono);
+          if (tk.length) env += await enviar(so, dono, tk, 'Mensagem de ' + (emNome(D.n) || 'alguém') + ' no MAXWS', String(D.lx || '').slice(0, 120), 'maxws-dm-' + String(d.id).slice(0, 30), URL + '?acao=dmd');
+        } catch (e) { console.log('falha no aviso de mensagem para o dono', e && e.message); }
+      }
+    }
+  }
+  if (n || env) console.log('MAXWS: mensagens automáticas', n, '· avisos de mensagem', env);
+  return env;
+}
+
 async function run(deps) {
   const { db } = deps;
   const now = deps.now || Date.now();
@@ -1282,6 +1372,7 @@ async function run(deps) {
   const nf = await seguro('foto', () => fotoAviso(deps, meta));
   await seguro('ligas', () => ligas(deps, meta));
   await seguro('cakto', () => caktoSync(deps));
+  const nm = await seguro('mensagens', () => mensagens(deps));
 
   // 2) aviso para o dono quando alguém se cadastra
   let sg = typeof meta.sg === 'number' ? meta.sg : now;
@@ -1300,13 +1391,13 @@ async function run(deps) {
     }
   });
 
-  await metaRef.set({ ate: atual, sg, tr: meta.tr, t: now, n: enviados + na + nr + np + nf, err: ERRS }, { merge: true });
+  await metaRef.set({ ate: atual, sg, tr: meta.tr, t: now, n: enviados + na + nr + np + nf + nm, err: ERRS }, { merge: true });
   console.log(`MAXWS: fatias ${slots.length}, contas lidas ${lidos}, notificações enviadas ${enviados + na}`);
   if (Object.keys(ERRS).length) console.log('MAXWS: falhas de envio', JSON.stringify(ERRS));
   return { slots, enviados, lidos, ate: atual, sg, err: ERRS };
 }
 
-module.exports = { semEmoji, dataCai, caixa, relatorioMes, testesPush, emailsVolta, emTexto, emNome, emData, pedidosSenha, contaDoTel, run, avisoFin, descHoje, vencDe, rendaData, gastoNoite, recomenda, lembreteHabito, ligas, segundaSP, xpSemana, fotoAviso, parcerias, resumoSemana, horaLocal, exclusoes, fimTeste, fimPremium, liberarCompra, testes, caktoSync, planoDaVenda, senhas, expulsoes, avisosTodos, premioMes, indicacoes, mesAnterior, slotOf, diaLocal, saudacao, sumiu, FRASES };
+module.exports = { mensagens, dmTexto, semEmoji, dataCai, caixa, relatorioMes, testesPush, emailsVolta, emTexto, emNome, emData, pedidosSenha, contaDoTel, run, avisoFin, descHoje, vencDe, rendaData, gastoNoite, recomenda, lembreteHabito, ligas, segundaSP, xpSemana, fotoAviso, parcerias, resumoSemana, horaLocal, exclusoes, fimTeste, fimPremium, liberarCompra, testes, caktoSync, planoDaVenda, senhas, expulsoes, avisosTodos, premioMes, indicacoes, mesAnterior, slotOf, diaLocal, saudacao, sumiu, FRASES };
 
 if (require.main === module) {
   const { initializeApp, cert } = require('firebase-admin/app');
