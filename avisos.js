@@ -1095,6 +1095,20 @@ async function resumoSemana(deps, meta) {
 }
 
 // ---------- v53: 😴 dia de descanso, 🧾 contas/assinaturas/cobranças e 🌙 hora de dormir ----------
+// v83: hábitos de ontem que ficaram sem marcar (no Modo Dark, em dia congelado ou se a pessoa já respondeu, nada)
+function ontemPend(S, hoje) {
+  const y = diasAntes(hoje, 1);
+  if ((S.dark || {}).st === 'on' || (S.frz || []).includes(y) || (S.onv && S.onv >= y)) return [];
+  if (+S.acc && +S.acc > Date.parse(y + 'T23:59:59-03:00')) return [];
+  const dow = new Date(y + 'T12:00:00Z').getUTCDay();
+  if (descHoje(S, y, dow)) return [];
+  const feitos = (S.logs || {})[y] || [];
+  return (Array.isArray(S.habits) ? S.habits : []).filter(h => h && (!h.c || h.c <= y) && (!Array.isArray(h.d) || !h.d.length || h.d.length >= 7 || h.d.includes(dow)) && !feitos.includes(h.id));
+}
+function ontemMsg(S, L) {
+  const nome = primeiroNome(S.name), nm = L.slice(0, 2).map(h => String(h.n || 'hábito').slice(0, 30)).join(' e ') + (L.length > 2 ? ' e mais ' + (L.length - 2) : '');
+  return { title: '☀️ Bom dia' + (nome ? ', ' + nome : '') + '!', body: `Ontem ${L.length === 1 ? 'ficou sem marcar' : 'ficaram sem marcar'}: ${nm}. Se você fez, toque e marque.` };
+}
 function descHoje(S, hoje, dow) {
   if ((S.dark || {}).st === 'on') return false;  // no Modo Dark não tem descanso
   let r = null;
@@ -1300,10 +1314,12 @@ async function run(deps) {
         try {
           if (it.id === '_bd' || it.id === '_bt' || it.id === '_bn') {
             if (descanso && it.id === '_bt') continue;
-            const m = descanso && it.id === '_bd'
+            let m = descanso && it.id === '_bd'
               ? { title: '☀️ Bom dia' + (primeiroNome(S.name) ? ', ' + primeiroNome(S.name) : '') + '! Hoje é seu dia de descanso 😴', body: 'Sua sequência está protegida. Aproveite para recarregar as energias 💜' }
-              : saudacao(it.id, S, hoje, ativos.length - pend.length, ativos.length, it.id === '_bd' ? recomenda(pend, it.s) : '');
-            enviados += await enviar(deps, uid, tokens, m.title, m.body, 'maxws' + it.id);
+              : saudacao(it.id, S, hoje, ativos.length - pend.length, ativos.length, it.id === '_bd' ? recomenda(pend, it.s) : ''), lk;
+            const on = it.id === '_bd' ? ontemPend(S, hoje) : [];  // v83: ficou hábito de ontem sem marcar?
+            if (on.length) { m = { title: m.title, body: ontemMsg(S, on).body }; lk = URL + '?acao=ontem'; }  // mesmo título (bom dia ou descanso), corpo pede para marcar ontem
+            enviados += await enviar(deps, uid, tokens, m.title, m.body, 'maxws' + it.id, lk);
           } else if (String(it.id).startsWith('_dk')) {
             const D = S.dark || {};
             if (D.st !== 'on' || !pend.length) continue;
@@ -1397,7 +1413,7 @@ async function run(deps) {
   return { slots, enviados, lidos, ate: atual, sg, err: ERRS };
 }
 
-module.exports = { mensagens, dmTexto, semEmoji, dataCai, caixa, relatorioMes, testesPush, emailsVolta, emTexto, emNome, emData, pedidosSenha, contaDoTel, run, avisoFin, descHoje, vencDe, rendaData, gastoNoite, recomenda, lembreteHabito, ligas, segundaSP, xpSemana, fotoAviso, parcerias, resumoSemana, horaLocal, exclusoes, fimTeste, fimPremium, liberarCompra, testes, caktoSync, planoDaVenda, senhas, expulsoes, avisosTodos, premioMes, indicacoes, mesAnterior, slotOf, diaLocal, saudacao, sumiu, FRASES };
+module.exports = { ontemPend, ontemMsg, mensagens, dmTexto, semEmoji, dataCai, caixa, relatorioMes, testesPush, emailsVolta, emTexto, emNome, emData, pedidosSenha, contaDoTel, run, avisoFin, descHoje, vencDe, rendaData, gastoNoite, recomenda, lembreteHabito, ligas, segundaSP, xpSemana, fotoAviso, parcerias, resumoSemana, horaLocal, exclusoes, fimTeste, fimPremium, liberarCompra, testes, caktoSync, planoDaVenda, senhas, expulsoes, avisosTodos, premioMes, indicacoes, mesAnterior, slotOf, diaLocal, saudacao, sumiu, FRASES };
 
 if (require.main === module) {
   const { initializeApp, cert } = require('firebase-admin/app');
