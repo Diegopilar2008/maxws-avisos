@@ -536,15 +536,16 @@ async function testes(deps, meta) {
     const C = (cs.exists && cs.data()) || {};
     if (!C.ini) { meta.tr = now; return 0; }  // o dono nunca ligou o teste grátis
     const dentro = t => t >= (+C.ini || 0) && (!C.ate || t <= +C.ate);
+    const dias = +C.d === 30 ? 30 : TESTE_DIAS;   // v87: 7 dias ou 1 mês, como o dono ligou
     const q = await db.collection('signups').where('t', '>', meta.tr - 10 * 60000).get();
     for (const d of q.docs) {
       const s = d.data() || {}, t = +s.t || 0;
       if (!t) continue;
       ate = Math.max(ate, Math.min(t, now));
-      if (now - t > TESTE_DIAS * 864e5 || !dentro(t)) continue;
+      if (now - t > dias * 864e5 || !dentro(t)) continue;
       const ps = await db.doc('premium/' + d.id).get();
       if (ps.exists) continue;  // já tem plano (pago, bônus, dono, bloqueado ou teste antigo)
-      await db.doc('premium/' + d.id).set({ tier: 'premium', plan: 'teste', until: t + TESTE_DIAS * 864e5, name: String(s.name || '').slice(0, 40), t: now, src: 'teste' });
+      await db.doc('premium/' + d.id).set({ tier: 'premium', plan: 'teste', until: t + dias * 864e5, name: String(s.name || '').slice(0, 40), t: now, src: 'teste' });
       n++;
     }
   } catch (e) { console.log('falha no teste grátis', e && e.message); }
