@@ -721,7 +721,7 @@ async function caktoSync(deps) {
 async function limparConta(deps, id) {
   const { db, auth } = deps;
   if (auth) { try { await auth.deleteUser(id); } catch (e) { if (!/user-not-found/.test(String(e && e.code))) console.log('falha ao apagar login', e && e.code); } }
-  for (const p of ['users/' + id + '/x/foto', 'users/' + id, 'rank/' + id, 'push/' + id, 'signups/' + id, 'refs/' + id, 'opinioes/' + id, 'resumo/' + id, 'fotoAviso/' + id, 'liga/' + id]) { try { await db.doc(p).delete(); } catch (e) { /* segue */ } }
+  for (const p of ['users/' + id + '/x/foto', 'users/' + id, 'rank/' + id, 'push/' + id, 'signups/' + id, 'refs/' + id, 'opinioes/' + id, 'resumo/' + id, 'fotoAviso/' + id, 'liga/' + id, 'zap/' + id]) { try { await db.doc(p).delete(); } catch (e) { /* segue */ } }
   try { const ms = await db.collection('dm/' + id + '/m').get(); for (const m of ms.docs) await db.doc('dm/' + id + '/m/' + m.id).delete(); await db.doc('dm/' + id).delete(); } catch (e) { /* segue */ }  // v81
   await tiraParcerias(db, id);
   try {
@@ -825,7 +825,7 @@ async function expulsoes(deps) {
     for (const d of q.docs) {
       const id = d.id;
       if (auth) { try { await auth.deleteUser(id); } catch (e) { if (!/user-not-found/.test(String(e && e.code))) console.log('falha ao apagar login', e && e.code); } }
-      for (const p of ['users/' + id + '/x/foto', 'users/' + id, 'rank/' + id, 'push/' + id, 'signups/' + id, 'refs/' + id, 'resumo/' + id, 'fotoAviso/' + id, 'liga/' + id]) { try { await db.doc(p).delete(); } catch (e) { } }
+      for (const p of ['users/' + id + '/x/foto', 'users/' + id, 'rank/' + id, 'push/' + id, 'signups/' + id, 'refs/' + id, 'resumo/' + id, 'fotoAviso/' + id, 'liga/' + id, 'zap/' + id]) { try { await db.doc(p).delete(); } catch (e) { } }
       await tiraParcerias(db, id);
       try {
         const cs = await db.collection('clas').where('m', 'array-contains', id).get();
