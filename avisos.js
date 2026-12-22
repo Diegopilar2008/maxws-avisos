@@ -121,7 +121,7 @@ async function caixa(db, uid, title, body, tag, link, now) {
 }
 // v74: modo sério — título e texto das notificações e do e-mail sem emoji (MAXWS_EMOJI=1 só nos testes antigos)
 const semEmoji = t => process.env.MAXWS_EMOJI === '1' ? String(t == null ? '' : t) : String(t == null ? '' : t).replace(/\p{Extended_Pictographic}(?:\uFE0F|\u200D\p{Extended_Pictographic}|[\u{1F3FB}-\u{1F3FF}])*\uFE0F?/gu, '').replace(/[ \t]{2,}/g, ' ').trim();
-async function enviar(dp, uid, tokens, title, body, tag, link) {
+async function enviar(dp, uid, tokens, title, body, tag, link, ex) {
   const { fcm, db, FieldValue } = dp;
   title = semEmoji(title); body = semEmoji(body);
   if (!dp.semCaixa) await caixa(db, uid, title, body, tag, link, dp.now || Date.now());  // v81: aviso de mensagem não entra na central
@@ -130,7 +130,7 @@ async function enviar(dp, uid, tokens, title, body, tag, link) {
     tokens,
     webpush: {
       headers: { Urgency: 'high', TTL: '86400' },
-      notification: { title, body, icon: URL + 'icon-192.png', badge: URL + 'icon-192.png', tag, renotify: true },
+      notification: Object.assign({ title, body, icon: URL + 'icon-192.png', badge: URL + 'icon-192.png', tag, renotify: true }, ex || {}),
       fcmOptions: { link: link || URL }
     }
   });
@@ -315,6 +315,12 @@ const emData = t => { const d = new Date(t - 3 * 3600e3); return String(d.getUTC
 function emTexto(tpl, nome, ate, sair) {
   const oi = nome ? 'Oi, ' + nome + '!' : 'Oi!';
   const fim = '\n\nUm abraço,\nDiego · MAXWS\n\nNão quer mais receber nossos e-mails? Toque aqui: ' + sair;
+  if (tpl === 'volta') return {
+    subject: 'Sentimos sua falta no MAXWS',
+    text: oi + '\n\nFaz alguns dias que você não aparece no MAXWS, e tudo bem: todo mundo tem semanas corridas.\n\n'
+      + 'O importante é não parar de vez. Que tal voltar hoje e marcar só 1 hábito? Leva menos de 1 minuto e já recomeça a sua sequência.\n\n'
+      + 'Entre por aqui: https://max-ws.web.app' + fim
+  };
   if (tpl === 'presente') return {
     subject: '🎁 Você ganhou 7 dias de Premium no MAXWS',
     text: oi + '\n\nAqui é da equipe MAXWS. Vi que você criou sua conta no app e queria te chamar de volta.\n\n'
@@ -336,7 +342,7 @@ async function emailsVolta(deps) {
   const { db } = deps;
   const now = deps.now || Date.now();
   const q = await db.collection('emails').get();
-  const jobs = q.docs.map(d => Object.assign({ id: d.id }, d.data() || {})).filter(j => !j.st || j.st === 'enviando').sort((a, b) => (a.t || 0) - (b.t || 0));
+  const jobs = q.docs.map(d => Object.assign({ id: d.id }, d.data() || {})).filter(j => j.id !== 'auto' && (!j.st || j.st === 'enviando')).sort((a, b) => (a.t || 0) - (b.t || 0));
   // o painel mostra se o envio está ligado
   const mr = db.doc('meta/email'), ms = await mr.get(), M = (ms.exists && ms.data()) || {};
   const on = !!deps.mailer;
@@ -413,6 +419,110 @@ async function emailsVolta(deps) {
   if (resto <= 0) up.fim = now;
   await jr.set(up, { merge: true });
   return env;
+}
+
+// ---------- v104: 💌 e-mail automático de volta (o dono principal liga no painel: documento emails/auto) ----------
+const EA_SUMIU = 5 * 864e5;    // não abre o app há 5 dias ou mais
+const EA_MAX = 30 * 864e5;     // sumiu há mais de 30 dias: fica de fora (não insiste)
+const EA_HORA = 10;            // começa às 10h (Brasília); uma passada por dia
+async function emailsAuto(deps) {
+  const { db } = deps;
+  const now = deps.now || Date.now();
+  const ar = db.doc('emails/auto'), as = await ar.get();
+  if (!as.exists) return 0;
+  const A = as.data() || {};
+  if (A.tpl !== 'volta' || A.pub !== 'auto') return 0;
+  const LH = horaLocal('America/Sao_Paulo', now);
+  if (LH.h < EA_HORA || A.dia === LH.dia) return 0;
+  if (!deps.mailer) { if (A.st !== 'sem_config') await ar.set({ st: 'sem_config' }, { merge: true }); return 0; }
+  const mr = db.doc('meta/email'), ms = await mr.get(), M = (ms.exists && ms.data()) || {};
+  const hoje = emData(now) + '/' + new Date(now - 3 * 3600e3).getUTCFullYear();
+  let feitosHoje = M.d === hoje ? +M.n || 0 : 0;
+  const cota = Math.min(EM_RODADA, EM_DIA - feitosHoje);
+  if (cota <= 0) return 0;                                   // limite do dia: tenta de novo na próxima rodada
+  const donos = new Set(await donosIds(db));
+  const todos = async c => { const m = {}; (await db.collection(c).get()).docs.forEach(d => { m[d.id] = d.data() || {}; }); return m; };
+  const [SG, EXP, LOG, SAIR, PREM] = [await todos('signups'), await todos('expulsos'), await todos('emlog'), await todos('emsair'), await todos('premium')];
+  const ids = Object.keys(SG).filter(id => !donos.has(id) && !EXP[id]);
+  const mails = {};
+  if (deps.auth && typeof deps.auth.getUsers === 'function') {
+    for (let i = 0; i < ids.length; i += 100) {
+      const r = await deps.auth.getUsers(ids.slice(i, i + 100).map(uid => ({ uid })));
+      (r.users || []).forEach(u => { mails[u.uid] = String(u.email || '').toLowerCase(); });
+    }
+  } else ids.forEach(id => { mails[id] = String(SG[id].email || '').toLowerCase(); });
+  const fila = [];
+  for (const id of ids) {
+    const email = mails[id] || '';
+    if (!emOk(email)) continue;
+    const L = LOG[id] || {}, p = PREM[id] || null;
+    if (L.k && SAIR[L.k]) continue;                                   // pediu para sair
+    if (p && (p.plan === 'dono' || p.plan === 'socio')) continue;
+    if (L.t && now - L.t < EM_PAUSA) continue;                        // recebeu outro e-mail há pouco
+    const us = await db.doc('users/' + id).get();
+    if (!us.exists) continue;
+    const U = us.data() || {}, vis = +U.vis || +U.acc || 0;
+    if (!vis || now - vis < EA_SUMIU || now - vis > EA_MAX) continue;
+    if ((+L.v || 0) > vis || (+L.vf || 0) > vis) continue;           // já recebeu (ou falhou) neste sumiço
+    fila.push({ id, email, nome: emNome(SG[id].name || U.name), L });
+  }
+  let env = 0, fal = 0, err = '';
+  for (const r of fila.slice(0, cota)) {
+    const k = r.L.k || emToken();
+    const sair = URL + '?sair=' + k;
+    const m = emTexto('volta', r.nome, '', sair);
+    try {
+      await deps.mailer.send({ to: r.email, subject: semEmoji(m.subject), text: m.text, headers: { 'List-Unsubscribe': '<' + sair + '>' } });
+    } catch (e) {
+      const c = String((e && (e.code || e.responseCode)) || '') + ' ' + String((e && e.message) || '');
+      if (/EAUTH|535|534|Invalid login|Username and Password/i.test(c)) { await ar.set({ st: 'erro', err: 'o Gmail recusou a senha de app. Rode o email.sh de novo.' }, { merge: true }); return env; }
+      fal++; err = c.slice(0, 120);
+      await db.doc('emlog/' + r.id).set({ vf: now, k }, { merge: true });
+      continue;
+    }
+    env++;
+    await db.doc('emlog/' + r.id).set({ t: now, tpl: 'volta', k, v: now }, { merge: true });
+  }
+  feitosHoje += env;
+  if (env) await mr.set({ d: hoje, n: feitosHoje, t: now }, { merge: true });
+  const resto = fila.length - env - fal;
+  const up = { st: 'ok', env: (+A.env || 0) + env, fal: (+A.fal || 0) + fal, err: err || '' };
+  if (env) up.ult = now;
+  if (resto <= 0) up.dia = LH.dia;                                   // terminou o dia
+  await ar.set(up, { merge: true });
+  return env;
+}
+
+// ---------- v113: ✅ botão "Feito" no lembrete de cada hábito (o app marca pelo link ?acao=f_AAAAMMDD_id) ----------
+function botaoFeito(dia, id) {
+  const a = 'f_' + String(dia || '').replace(/-/g, '') + '_' + String(id || '');
+  if (!/^f_\d{8}_[A-Za-z0-9_-]+$/.test(a) || a.length > 40) return undefined;
+  return { actions: [{ action: 'feito', title: '✓ Feito' }], data: { acao: a } };
+}
+
+// ---------- v113: 🎄 notificação de Natal (25/12, 9h) e 🎆 de Ano Novo (1/1, 10h), uma vez só para todos ----------
+const FESTAS = {
+  '12-25': { h: 9, ti: '🎄 Feliz Natal!', tx: 'Obrigado por estar com a gente este ano. Que seu Natal seja cheio de paz e alegria 💜' },
+  '01-01': { h: 10, ti: '🎆 Feliz Ano Novo!', tx: 'Ano novo, hábitos novos. O Desafio de Ano Novo começou hoje: abra o MAXWS e entre 💪' }
+};
+async function festas(deps) {
+  const { db } = deps;
+  const now = deps.now || Date.now();
+  const L = horaLocal('America/Sao_Paulo', now), F = FESTAS[L.dia.slice(5)];
+  if (!F || L.h < F.h) return 0;
+  const mr = db.doc('meta/festas'), ms = await mr.get(), M = (ms.exists && ms.data()) || {};
+  if (M[L.dia]) return 0;
+  await mr.set({ [L.dia]: now }, { merge: true });                 // marca antes: nunca manda 2 vezes
+  const ps = await db.collection('push').get();
+  const alvos = ps.docs.map(d => [d.id, ((d.data() || {}).tk || []).filter(Boolean)]).filter(x => x[1].length);
+  let n = 0;
+  for (let i = 0; i < alvos.length; i += 10) {
+    const r = await Promise.all(alvos.slice(i, i + 10).map(([uid, tk]) =>
+      enviar(deps, uid, tk, F.ti, F.tx, 'maxws-festa-' + L.dia, URL).catch(e => { console.log('falha na festa para uma pessoa', e && e.message); return 0; })));
+    n += r.reduce((x, y) => x + y, 0);
+  }
+  await mr.set({ [L.dia + '_n']: n }, { merge: true });
+  return n;
 }
 
 // ---------- v72: 📊 relatório do mês (aviso no dia 1º) e 🧪 notificação de teste ----------
@@ -1363,7 +1473,7 @@ async function run(deps) {
           } else {
             const h = habs.find(x => String(x.id) === String(it.id));
             if (!h || feitos.includes(h.id) || !naData(h) || descanso) continue;
-            enviados += await enviar(deps, uid, tokens, '⏰ ' + (h.e ? h.e + ' ' : '') + h.n, 'Hora do seu hábito! Toque para marcar como feito.', 'maxws-' + h.id);
+            enviados += await enviar(deps, uid, tokens, '⏰ ' + (h.e ? h.e + ' ' : '') + h.n, 'Hora do seu hábito! Toque para marcar como feito.', 'maxws-' + h.id, undefined, botaoFeito(hoje, h.id));
           }
         } catch (e) { console.log('falha ao enviar para', uid, e && e.message); }
       }
@@ -1377,7 +1487,9 @@ async function run(deps) {
   await seguro('indicacoes', () => indicacoes(deps));
   await seguro('pedidos de senha', () => pedidosSenha(deps));
   await seguro('e-mails de volta', () => emailsVolta(deps));
+  await seguro('e-mail automatico de volta', () => emailsAuto(deps));
   const na = await seguro('avisos', () => avisosTodos(deps));
+  await seguro('festas', () => festas(deps));
   await seguro('premio', () => premioMes(deps, meta));
   await seguro('testes', () => testes(deps, meta));
   await seguro('fimTeste', () => fimTeste(deps));
@@ -1414,7 +1526,7 @@ async function run(deps) {
   return { slots, enviados, lidos, ate: atual, sg, err: ERRS };
 }
 
-module.exports = { ontemPend, ontemMsg, mensagens, dmTexto, semEmoji, dataCai, caixa, relatorioMes, testesPush, emailsVolta, emTexto, emNome, emData, pedidosSenha, contaDoTel, run, avisoFin, descHoje, vencDe, rendaData, gastoNoite, recomenda, lembreteHabito, ligas, segundaSP, xpSemana, fotoAviso, parcerias, resumoSemana, horaLocal, exclusoes, fimTeste, fimPremium, liberarCompra, testes, caktoSync, planoDaVenda, senhas, expulsoes, avisosTodos, premioMes, indicacoes, mesAnterior, slotOf, diaLocal, saudacao, sumiu, FRASES };
+module.exports = { ontemPend, ontemMsg, mensagens, dmTexto, semEmoji, dataCai, caixa, relatorioMes, testesPush, emailsVolta, emailsAuto, festas, botaoFeito, enviar, emTexto, emNome, emData, pedidosSenha, contaDoTel, run, avisoFin, descHoje, vencDe, rendaData, gastoNoite, recomenda, lembreteHabito, ligas, segundaSP, xpSemana, fotoAviso, parcerias, resumoSemana, horaLocal, exclusoes, fimTeste, fimPremium, liberarCompra, testes, caktoSync, planoDaVenda, senhas, expulsoes, avisosTodos, premioMes, indicacoes, mesAnterior, slotOf, diaLocal, saudacao, sumiu, FRASES };
 
 if (require.main === module) {
   const { initializeApp, cert } = require('firebase-admin/app');
